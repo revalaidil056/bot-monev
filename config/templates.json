@@ -1,0 +1,56 @@
+{
+  "weekday_templates": {
+    "Monday": [
+      {
+        "uraian_aktivitas": "Melakukan koordinasi perencanaan target kerja mingguan bersama mentor dan tim pengembang, meninjau backlog tugas prioritas, serta menyusun rincian rencana implementasi fitur.",
+        "pembelajaran": "Memahami metode penentuan prioritas backlog berbasis dampak bisnis, pembagian estimasi waktu pengerjaan tugas secara realistis, serta teknik sinkronisasi rencana kerja antar anggota tim.",
+        "kendala": "Tidak terdapat kendala berarti selama pelaksanaan tugas; hanya diperlukan penyesuaian teknis rutin dalam menyelaraskan dependensi tugas antar modul yang berhasil diatasi melalui diskusi singkat bersama mentor."
+      }
+    ],
+    "Tuesday": [
+      {
+        "uraian_aktivitas": "Melaksanakan pengembangan fitur baru serta implementasi kode program pada modul aplikasi sesuai spesifikasi teknis, standar arsitektur, dan target mingguan yang telah ditetapkan oleh tim.",
+        "pembelajaran": "Mendalami penerapan pola desain kode yang bersih dan modular, teknik integrasi antar komponen aplikasi secara terstruktur, serta praktik penulisan logika program yang mudah dipelihara.",
+        "kendala": "Secara umum proses pengembangan berjalan lancar tanpa hambatan besar; terdapat penyesuaian teknis rutin terkait konfigurasi lingkungan pengembangan lokal yang berhasil diselesaikan dengan merujuk dokumentasi internal."
+      }
+    ],
+    "Wednesday": [
+      {
+        "uraian_aktivitas": "Melakukan pengujian fungsionalitas modul aplikasi secara menyeluruh, menelusuri penyebab bug melalui proses debugging terstruktur, serta menerapkan perbaikan kode atas temuan isu teknis.",
+        "pembelajaran": "Mempelajari strategi penyusunan skenario pengujian untuk mendeteksi edge case lebih awal, pemanfaatan alat debugging untuk melacak akar masalah, serta validasi konsistensi perilaku aplikasi.",
+        "kendala": "Tidak ditemukan kendala kritis yang menghambat jadwal kerja; penyesuaian teknis rutin pada beberapa kasus uji yang kurang konsisten telah berhasil diatasi melalui pembaruan data simulasi pengujian."
+      }
+    ],
+    "Thursday": [
+      {
+        "uraian_aktivitas": "Mengikuti sesi review kode bersama mentor dan rekan tim, melakukan refaktorisasi serta optimasi performa pada bagian kode yang kurang efisien, dan memperbarui dokumentasi teknis sistem.",
+        "pembelajaran": "Memperoleh pemahaman lebih mendalam mengenai standar kualitas kode tim, teknik optimasi efisiensi eksekusi proses, serta pentingnya penyusunan dokumentasi teknis yang akurat bagi kolaborasi.",
+        "kendala": "Tidak ada kendala signifikan dalam pengerjaan tugas harian; hanya dilakukan penyesuaian teknis rutin terhadap saran perbaikan gaya penulisan kode dari hasil review yang segera diselesaikan dengan baik."
+      }
+    ],
+    "Friday": [
+      {
+        "uraian_aktivitas": "Melakukan evaluasi capaian progres pekerjaan mingguan, merapikan catatan serta dokumentasi teknis proyek, dan melakukan sinkronisasi hasil kerja bersama mentor untuk penutupan siklus mingguan.",
+        "pembelajaran": "Memahami cara menyusun ringkasan progres teknis secara objektif dan terukur, mengevaluasi efektivitas pencapaian target kerja mingguan, serta merumuskan bahan perbaikan untuk minggu berikutnya.",
+        "kendala": "Seluruh target harian berjalan sesuai rencana tanpa hambatan berarti; penyesuaian teknis rutin saat merapikan sinkronisasi dokumentasi dan cabang repositori dapat diselesaikan dengan lancar sebelum akhir hari kerja."
+      }
+    ]
+  },
+  "general_pool": [
+    {
+      "uraian_aktivitas": "Melaksanakan pengembangan dan pengujian fungsionalitas modul perangkat lunak sesuai spesifikasi teknis, termasuk validasi alur logika bisnis dan integrasi antarmuka aplikasi secara bertahap.",
+      "pembelajaran": "Mempelajari alur integrasi antar modul secara menyeluruh, peningkatan ketelitian dalam memvalidasi input dan output sistem, serta penerapan praktik terbaik pengembangan perangkat lunak.",
+      "kendala": "Tidak ada kendala besar yang mengganggu kelancaran tugas; hanya ditemukan penyesuaian teknis rutin terkait perbedaan format data antar komponen yang berhasil diatasi melalui penyesuaian skema validasi."
+    },
+    {
+      "uraian_aktivitas": "Melakukan analisis kebutuhan fitur lanjutan, mengidentifikasi serta memperbaiki bug minor pada modul internal, dan menjalankan pemeliharaan berkala guna menjaga stabilitas operasional sistem.",
+      "pembelajaran": "Meningkatkan kemampuan analisis akar masalah pada laporan bug, pemahaman terhadap dependensi antar layanan internal, serta ketepatan dalam melakukan pemeliharaan kode tanpa memicu regresi.",
+      "kendala": "Pelaksanaan pekerjaan berjalan kondusif tanpa kendala utama; penyesuaian teknis rutin dalam menelusuri log kesalahan lama telah berhasil diatasi sehingga perbaikan dapat diverifikasi secara tuntas."
+    },
+    {
+      "uraian_aktivitas": "Melakukan eksplorasi alternatif solusi teknis untuk peningkatan fitur, menyusun dokumentasi alur kerja sistem secara rinci, serta meninjau ulang hasil implementasi bersama anggota tim terkait.",
+      "pembelajaran": "Memperoleh wawasan mengenai perbandingan kelebihan dan kekurangan beberapa pendekatan teknis, penyusunan diagram serta dokumentasi alur kerja yang jelas, dan teknik evaluasi implementasi.",
+      "kendala": "Tidak terdapat kendala berarti selama proses eksplorasi dan dokumentasi; penyesuaian teknis rutin dalam menyatukan standar istilah teknis antar dokumen berhasil diatasi dengan merujuk panduan tim."
+    }
+  ]
+}

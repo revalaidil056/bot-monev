@@ -1,0 +1,16 @@
+{
+  "login": {
+    "username_input": "input[placeholder='Masukkan email atau nomor handphone']",
+    "password_input": "input[type='password']",
+    "submit_button": "button:has-text('Masuk')"
+  },
+  "attendance": {
+    "form_url_template": "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat?date={date}&view=edit",
+    "already_filled_indicator": "text=/Disetujui|Menunggu/i",
+    "uraian_aktivitas": "textarea >> nth=0",
+    "pembelajaran": "textarea >> nth=1",
+    "kendala": "textarea >> nth=2",
+    "agreement_checkbox": "input[type='checkbox']",
+    "save_button": "button:has-text('Simpan dan Kirim')"
+  }
+}
