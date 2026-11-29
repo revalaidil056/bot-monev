@@ -1,6 +1,7 @@
 """Monev MagangHub Attendance & Logbook Bot — CLI entrypoint and Playwright automation."""
 
 import argparse
+import base64
 import json
 import logging
 import os
@@ -54,22 +55,41 @@ def get_previous_workday(today_str: str) -> str:
 
 
 def get_geolocation_context_options() -> dict:
-    """Build Playwright browser context options with geolocation permissions."""
+    """Build Playwright browser context options with geolocation, locale, and saved session."""
+    options: dict = {
+        "locale": "id-ID",
+        "timezone_id": "Asia/Jakarta",
+        "viewport": {"width": 1366, "height": 768},
+        "user_agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+    }
+
     lat_str = os.environ.get("MAGANG_LAT", "").strip()
     lon_str = os.environ.get("MAGANG_LON", "").strip()
     if lat_str and lon_str:
-        return {
-            "permissions": ["geolocation"],
-            "geolocation": {
-                "latitude": float(lat_str),
-                "longitude": float(lon_str),
-            },
+        options["permissions"] = ["geolocation"]
+        options["geolocation"] = {
+            "latitude": float(lat_str),
+            "longitude": float(lon_str),
         }
+    else:
+        logger.warning(
+            "MAGANG_LAT or MAGANG_LON not set; browser context created without geolocation."
+        )
 
-    logger.warning(
-        "MAGANG_LAT or MAGANG_LON not set; browser context created without geolocation."
-    )
-    return {}
+    session_b64 = os.environ.get("MONEV_SESSION_B64", "").strip()
+    if session_b64:
+        try:
+            decoded_json = base64.b64decode(session_b64).decode("utf-8")
+            options["storage_state"] = json.loads(decoded_json)
+            logger.info("Loaded MONEV_SESSION_B64 storage state.")
+        except Exception as exc:
+            logger.warning("Failed to decode MONEV_SESSION_B64: %s", exc)
+
+    return options
 
 
 def check_already_filled(page, selectors: dict) -> bool:
@@ -91,23 +111,42 @@ def check_already_filled(page, selectors: dict) -> bool:
 
 
 def login_to_portal(page, selectors: dict):
-    """Log in to the Monev portal using environment credentials.
+    """Ensure an authenticated session on the Monev portal (via saved cookies or SSO login).
 
     Args:
         page: Playwright page object.
         selectors: Loaded selectors dict.
     """
+    has_session = bool(os.environ.get("MONEV_SESSION_B64", "").strip())
+
+    if has_session:
+        page.goto(RIWAYAT_URL, wait_until="domcontentloaded")
+        page.wait_for_timeout(3000)
+        if "account.kemnaker.go.id" not in page.url and "/login" not in page.url:
+            logger.info("Authenticated via saved session cookies (%s).", page.url)
+            return
+        logger.warning("Saved session expired or redirected to login (%s).", page.url)
+
     monev_url = os.environ.get("MONEV_URL", "")
     username = os.environ.get("MONEV_USERNAME", "")
     password = os.environ.get("MONEV_PASSWORD", "")
 
-    page.goto(monev_url, wait_until="networkidle")
+    page.goto(monev_url, wait_until="domcontentloaded")
+    page.wait_for_timeout(3000)
+
+    page_html = page.content()
+    if "Verify you are human" in page_html or "Performing security verification" in page_html:
+        raise RuntimeError(
+            "Terblokir verifikasi Cloudflare Turnstile di account.kemnaker.go.id. "
+            "Jalankan scripts/save_session.py di lokal dan perbarui secret MONEV_SESSION_B64."
+        )
 
     login_sel = selectors["login"]
+    page.wait_for_selector(login_sel["username_input"], timeout=15000)
     page.fill(login_sel["username_input"], username)
     page.fill(login_sel["password_input"], password)
     page.click(login_sel["submit_button"])
-    page.wait_for_load_state("networkidle")
+    page.wait_for_url("**/monev.maganghub.kemnaker.go.id/**", timeout=30000)
 
 
 def _detect_approval_label(text: str) -> str:
@@ -133,7 +172,8 @@ def _check_date_attendance_and_approval(page, selectors: dict, target_date: str)
 
     row_text = ""
     try:
-        page.goto(RIWAYAT_URL, wait_until="networkidle")
+        page.goto(RIWAYAT_URL, wait_until="domcontentloaded")
+        page.wait_for_timeout(2000)
         for variant in date_variants:
             row = page.locator("tr", has_text=variant).first
             if row.count() > 0:
@@ -144,7 +184,8 @@ def _check_date_attendance_and_approval(page, selectors: dict, target_date: str)
 
     # Check detail/edit page using existing already_filled_indicator selector
     edit_url = get_riwayat_edit_url(target_date)
-    page.goto(edit_url, wait_until="networkidle")
+    page.goto(edit_url, wait_until="domcontentloaded")
+    page.wait_for_timeout(2000)
     is_filled = check_already_filled(page, selectors)
 
     combined_text = f"{row_text}\n{page.inner_text('body')}"
@@ -194,7 +235,7 @@ def run_status(dry_run: bool = False):
             prev_status = _check_date_attendance_and_approval(page, selectors, prev_workday_str)
             if prev_status["filled"]:
                 prev_line = (
-                    f"• Pengisian: ✅ Selesai (Sudah absen)\n"
+                    "• Pengisian: ✅ Selesai (Sudah absen)\n"
                     f"• Persetujuan: {prev_status['approval']}"
                 )
             else:
@@ -295,7 +336,8 @@ def run_remind(dry_run: bool = False):
                 print("✅ Absensi hari ini sudah terisi.")
                 return
 
-            page.goto(edit_url, wait_until="networkidle")
+            page.goto(edit_url, wait_until="domcontentloaded")
+            page.wait_for_timeout(2000)
 
             if check_already_filled(page, selectors):
                 logger.info("Attendance already filled for today. Exiting.")
@@ -383,7 +425,8 @@ def run_autofill(dry_run: bool = False):
 
             # Open today's riwayat edit URL directly
             logger.info("Navigating directly to %s", edit_url)
-            page.goto(edit_url, wait_until="networkidle")
+            page.goto(edit_url, wait_until="domcontentloaded")
+            page.wait_for_timeout(2000)
 
             if check_already_filled(page, selectors):
                 logger.info("Attendance already filled for today. Exiting.")
@@ -407,7 +450,8 @@ def run_autofill(dry_run: bool = False):
             page.fill(att_sel["kendala_textarea"], context["kendala"])
             page.check(att_sel["agreement_checkbox"])
             page.click(att_sel["save_button"])
-            page.wait_for_load_state("networkidle")
+            page.wait_for_load_state("domcontentloaded")
+            page.wait_for_timeout(3000)
 
             # Take proof screenshot
             proof_path = "proof.png"

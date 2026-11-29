@@ -26,6 +26,7 @@ jobs:
       MONEV_URL: ${{ secrets.MONEV_URL }}
       MONEV_USERNAME: ${{ secrets.MONEV_USERNAME }}
       MONEV_PASSWORD: ${{ secrets.MONEV_PASSWORD }}
+      MONEV_SESSION_B64: ${{ secrets.MONEV_SESSION_B64 }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
