@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Ensure the project root is on sys.path so `src` is importable when running
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SELECTORS_PATH = PROJECT_ROOT / "config" / "selectors.json"
+RIWAYAT_URL = "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat"
 RIWAYAT_EDIT_URL_TEMPLATE = (
     "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat?date={date}&view=edit"
 )
@@ -41,6 +43,14 @@ def get_riwayat_edit_url(date_str: str | None = None) -> str:
     """Build the Monev riwayat edit URL for the given or today's WIB date."""
     target_date = date_str or get_today_wib()
     return RIWAYAT_EDIT_URL_TEMPLATE.format(date=target_date)
+
+
+def get_previous_workday(today_str: str) -> str:
+    """Find the most recent workday (Mon-Fri) before today_str (YYYY-MM-DD)."""
+    dt = datetime.strptime(today_str, "%Y-%m-%d") - timedelta(days=1)
+    while dt.weekday() >= 5:  # 5 = Saturday, 6 = Sunday
+        dt -= timedelta(days=1)
+    return dt.strftime("%Y-%m-%d")
 
 
 def get_geolocation_context_options() -> dict:
@@ -63,7 +73,7 @@ def get_geolocation_context_options() -> dict:
 
 
 def check_already_filled(page, selectors: dict) -> bool:
-    """Check if today's attendance is already filled on the portal page.
+    """Check if attendance is already filled on the currently loaded portal page.
 
     Args:
         page: Playwright page object.
@@ -98,6 +108,141 @@ def login_to_portal(page, selectors: dict):
     page.fill(login_sel["password_input"], password)
     page.click(login_sel["submit_button"])
     page.wait_for_load_state("networkidle")
+
+
+def _detect_approval_label(text: str) -> str:
+    """Parse approval status keywords from portal row or page text."""
+    lowered = text.lower()
+    if any(k in lowered for k in ["disetujui", "approved", "acc", "diverifikasi", "verified"]):
+        return "✅ Sudah disetujui"
+    if any(k in lowered for k in ["ditolak", "rejected"]):
+        return "❌ Ditolak"
+    if any(k in lowered for k in ["revisi", "revision"]):
+        return "🔄 Perlu revisi"
+    return "⏳ Belum disetujui"
+
+
+def _check_date_attendance_and_approval(page, selectors: dict, target_date: str) -> dict:
+    """Check whether target_date (YYYY-MM-DD) is filled and its approval status."""
+    dt = datetime.strptime(target_date, "%Y-%m-%d")
+    date_variants = [
+        target_date,               # 2026-11-27
+        dt.strftime("%d/%m/%Y"),   # 27/11/2026
+        dt.strftime("%d-%m-%Y"),   # 27-11-2026
+    ]
+
+    row_text = ""
+    try:
+        page.goto(RIWAYAT_URL, wait_until="networkidle")
+        for variant in date_variants:
+            row = page.locator("tr", has_text=variant).first
+            if row.count() > 0:
+                row_text = row.inner_text()
+                break
+    except Exception as exc:
+        logger.warning("Could not inspect riwayat table for %s: %s", target_date, exc)
+
+    # Check detail/edit page using existing already_filled_indicator selector
+    edit_url = get_riwayat_edit_url(target_date)
+    page.goto(edit_url, wait_until="networkidle")
+    is_filled = check_already_filled(page, selectors)
+
+    combined_text = f"{row_text}\n{page.inner_text('body')}"
+    if not is_filled and any(
+        k in row_text.lower() for k in ["disetujui", "menunggu", "revisi", "ditolak", "approved"]
+    ):
+        is_filled = True
+
+    if not is_filled:
+        return {
+            "filled": False,
+            "approval": "-",
+        }
+
+    return {
+        "filled": True,
+        "approval": _detect_approval_label(combined_text),
+    }
+
+
+def run_status(dry_run: bool = False):
+    """Execute the 'status' mode: inspect today & previous workday attendance + approval."""
+    today_str = get_today_wib()
+    prev_workday_str = get_previous_workday(today_str)
+    is_holiday, holiday_reason = check_holiday()
+    selectors = load_selectors()
+
+    if dry_run:
+        logger.info("[DRY-RUN] Mode: status")
+        logger.info("[DRY-RUN] Today: %s (holiday=%s)", today_str, is_holiday)
+        logger.info("[DRY-RUN] Previous workday: %s", prev_workday_str)
+        print(f"[DRY-RUN] Status check for today={today_str}, prev={prev_workday_str}")
+        return
+
+    from playwright.sync_api import sync_playwright
+
+    context_options = get_geolocation_context_options()
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        browser_context = browser.new_context(**context_options)
+        page = browser_context.new_page()
+
+        try:
+            login_to_portal(page, selectors)
+
+            prev_status = _check_date_attendance_and_approval(page, selectors, prev_workday_str)
+            if prev_status["filled"]:
+                prev_line = (
+                    f"• Pengisian: ✅ Selesai (Sudah absen)\n"
+                    f"• Persetujuan: {prev_status['approval']}"
+                )
+            else:
+                prev_line = (
+                    "• Pengisian: ⚠️ Belum selesai (Belum absen)\n"
+                    "• Persetujuan: -"
+                )
+
+            if is_holiday:
+                status_text = (
+                    "📊 *Status Absensi Monev MagangHub*\n\n"
+                    f"📅 *Hari Ini ({today_str}):*\n"
+                    f"• Status: 🏖️ Hari ini libur ({holiday_reason})\n\n"
+                    f"🗓️ *Absen Sebelumnya ({prev_workday_str}):*\n"
+                    f"{prev_line}"
+                )
+            else:
+                today_status = _check_date_attendance_and_approval(page, selectors, today_str)
+                if today_status["filled"]:
+                    today_line = (
+                        "• Pengisian: ✅ Sudah absen\n"
+                        f"• Persetujuan: {today_status['approval']}"
+                    )
+                else:
+                    today_line = (
+                        "• Pengisian: ⏳ Belum absen\n"
+                        "• Persetujuan: -"
+                    )
+
+                status_text = (
+                    "📊 *Status Absensi Monev MagangHub*\n\n"
+                    f"📅 *Hari Ini ({today_str}):*\n"
+                    f"{today_line}\n\n"
+                    f"🗓️ *Absen Sebelumnya ({prev_workday_str}):*\n"
+                    f"{prev_line}"
+                )
+
+            send_message(status_text)
+            logger.info("Status report sent to Telegram.")
+            print("📊 Laporan status berhasil dikirim ke Telegram.")
+
+        except Exception as exc:
+            logger.error("Error during status mode: %s", exc)
+            _handle_error(page, exc)
+            sys.exit(1)
+        finally:
+            browser_context.close()
+            browser.close()
 
 
 def run_remind(dry_run: bool = False):
@@ -338,9 +483,9 @@ def main():
     )
     parser.add_argument(
         "--mode",
-        choices=["remind", "autofill"],
+        choices=["remind", "autofill", "status"],
         required=True,
-        help="Execution mode: 'remind' to check & send reminder, 'autofill' to auto-fill attendance.",
+        help="Execution mode: 'remind', 'autofill', or 'status'.",
     )
     parser.add_argument(
         "--dry-run",
@@ -357,9 +502,9 @@ def main():
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
-    # Check holiday before running Playwright, Gemini API, or Telegram
+    # Check holiday before running Playwright, Gemini API, or Telegram (except in 'status' mode)
     is_holiday, holiday_reason = check_holiday()
-    if is_holiday:
+    if is_holiday and args.mode != "status":
         prefix = "[DRY-RUN] " if args.dry_run else ""
         logger.info("%sHari libur terdeteksi (%s). Bot berhenti otomatis.", prefix, holiday_reason)
         print(f"{prefix}Hari ini libur: {holiday_reason}. Bot tidak dijalankan.")
@@ -371,6 +516,8 @@ def main():
         run_remind(dry_run=args.dry_run)
     elif args.mode == "autofill":
         run_autofill(dry_run=args.dry_run)
+    elif args.mode == "status":
+        run_status(dry_run=args.dry_run)
 
 
 if __name__ == "__main__":
