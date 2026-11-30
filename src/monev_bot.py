@@ -112,18 +112,19 @@ def check_already_filled(page, selectors: dict) -> bool:
 
 
 def _is_logged_in(page) -> bool:
-    """Return True if the current page is on the authenticated Monev dashboard."""
+    """Return True if the current page is on the authenticated Monev portal."""
     url = page.url
     if (
-        "monev.maganghub.kemnaker.go.id/dashboard" in url
+        "monev.maganghub.kemnaker.go.id" in url
         and "/login" not in url
         and "account.kemnaker.go.id" not in url
     ):
-        return True
-    try:
-        return page.locator("text=Halo,").count() > 0 or page.locator("text=Riwayat").count() > 0
-    except Exception:
-        return False
+        try:
+            if page.locator("text=Halo,").count() > 0 or page.locator("text=Riwayat").count() > 0:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def login_to_portal(page, selectors: dict):
@@ -138,10 +139,9 @@ def login_to_portal(page, selectors: dict):
     if has_session:
         page.goto(DASHBOARD_URL, wait_until="domcontentloaded")
         try:
-            page.wait_for_url("**/monev.maganghub.kemnaker.go.id/dashboard**", timeout=15000)
+            page.locator("text=Halo,").wait_for(state="visible", timeout=45000)
         except Exception:
             pass
-        page.wait_for_timeout(2000)
 
         if _is_logged_in(page):
             logger.info("Authenticated via saved session cookies (%s).", page.url)
@@ -153,7 +153,10 @@ def login_to_portal(page, selectors: dict):
     password = os.environ.get("MONEV_PASSWORD", "")
 
     page.goto(monev_url, wait_until="domcontentloaded")
-    page.wait_for_timeout(3000)
+    try:
+        page.locator("text=Halo,").wait_for(state="visible", timeout=15000)
+    except Exception:
+        pass
 
     if _is_logged_in(page):
         logger.info("Redirected directly to authenticated dashboard (%s).", page.url)
@@ -179,7 +182,7 @@ def login_to_portal(page, selectors: dict):
             "Perbarui secret MONEV_SESSION_B64 dari lokal."
         )
 
-    page.wait_for_url("**/monev.maganghub.kemnaker.go.id/**", timeout=30000)
+    page.locator("text=Halo,").wait_for(state="visible", timeout=45000)
 
 
 def _detect_approval_label(text: str) -> str:
