@@ -81,6 +81,60 @@ def send_photo(photo_path: str, caption: str = "") -> dict:
     return resp.json()
 
 
+def get_today_messages(today_date_str: str) -> list[dict]:
+    """Fetch today's text messages from the configured chat, including commands.
+
+    The function is intentionally stateless: it does not advance Telegram's
+    update offset, so a scheduled preview and autofill run can observe the
+    same messages.  Returned timestamps are ISO strings in WIB.
+    """
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    token, chat_id = _get_config()
+    if not token or not chat_id:
+        logger.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set, skipping getUpdates.")
+        return []
+
+    try:
+        resp = requests.get(_api_url(token, "getUpdates"), timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+    except requests.RequestException as exc:
+        logger.warning("Telegram getUpdates request failed (%s).", type(exc).__name__)
+        return []
+
+    wib = ZoneInfo("Asia/Jakarta")
+    messages: list[dict] = []
+    for update in data.get("result", []):
+        message = update.get("message") or message_from_update(update)
+        if not message or str(message.get("chat", {}).get("id", "")) != str(chat_id):
+            continue
+        text = str(message.get("text", "")).strip()
+        if not text:
+            continue
+        timestamp = message.get("date", 0)
+        try:
+            message_dt = datetime.fromtimestamp(timestamp, tz=timezone.utc).astimezone(wib)
+        except (TypeError, ValueError, OSError):
+            continue
+        if message_dt.strftime("%Y-%m-%d") == today_date_str:
+            messages.append({
+                "text": text,
+                "timestamp": message_dt.isoformat(),
+                "update_id": update.get("update_id"),
+            })
+
+    messages.sort(key=lambda item: item["timestamp"])
+    logger.info("Found %d Telegram text message(s) for %s", len(messages), today_date_str)
+    return messages
+
+
+def message_from_update(update: dict) -> dict:
+    """Return a message-like object for callback updates when available."""
+    return update.get("edited_message") or update.get("channel_post") or {}
+
+
 def get_today_notes(today_date_str: str) -> list[str]:
     """Fetch today's user notes from Telegram via getUpdates (stateless).
 
@@ -95,50 +149,10 @@ def get_today_notes(today_date_str: str) -> list[str]:
     Returns:
         List of message text strings from today.
     """
-    from datetime import datetime, timezone
-    from zoneinfo import ZoneInfo
-
-    token, chat_id = _get_config()
-    if not token or not chat_id:
-        logger.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set, skipping getUpdates.")
-        return []
-
-    wib = ZoneInfo("Asia/Jakarta")
-
-    try:
-        resp = requests.get(_api_url(token, "getUpdates"), timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as exc:
-        logger.warning("Telegram getUpdates request failed (%s).", type(exc).__name__)
-        return []
-
-    notes: list[str] = []
-    for update in data.get("result", []):
-        message = update.get("message")
-        if not message:
-            continue
-
-        # Only messages from our chat
-        msg_chat_id = str(message.get("chat", {}).get("id", ""))
-        if msg_chat_id != str(chat_id):
-            continue
-
-        # Only text messages
-        text = message.get("text", "")
-        if not text:
-            continue
-
-        # Skip bot commands
-        if text.startswith("/"):
-            continue
-
-        # Check date in WIB
-        msg_timestamp = message.get("date", 0)
-        msg_dt = datetime.fromtimestamp(msg_timestamp, tz=timezone.utc).astimezone(wib)
-        if msg_dt.strftime("%Y-%m-%d") == today_date_str:
-            notes.append(text)
-
+    notes = [
+        item["text"] for item in get_today_messages(today_date_str)
+        if not item["text"].startswith("/") or item["text"].lower().startswith("/catat")
+    ]
     logger.info("Found %d Telegram note(s) for %s", len(notes), today_date_str)
     return notes
 
@@ -160,5 +174,16 @@ def build_reminder_keyboard(monev_url: str) -> dict:
             [
                 {"text": "🌐 Buka Portal Monev", "url": monev_url},
             ],
+        ]
+    }
+
+
+def build_preview_keyboard(monev_url: str) -> dict:
+    """Build controls for approving a generated draft or opening the portal."""
+    return {
+        "inline_keyboard": [
+            [{"text": "✅ Konfirmasi Simpan & Kirim", "callback_data": "confirm_autofill"}],
+            [{"text": "✏️ Balas untuk revisi", "callback_data": "request_revision"}],
+            [{"text": "🌐 Buka Portal Monev", "url": monev_url}],
         ]
     }

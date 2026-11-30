@@ -22,7 +22,13 @@ load_dotenv()
 
 from src.context_gatherer import gather_context, get_today_wib
 from src.holiday_checker import check_holiday
-from src.telegram_client import build_reminder_keyboard, send_message, send_photo
+from src.telegram_client import (
+    build_preview_keyboard,
+    build_reminder_keyboard,
+    get_today_notes,
+    send_message,
+    send_photo,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +39,7 @@ RIWAYAT_URL = "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat"
 RIWAYAT_EDIT_URL_TEMPLATE = (
     "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat?date={date}&view=edit"
 )
+STATE_DIR = PROJECT_ROOT / ".monev_state"
 
 BULAN_ID = [
     "", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
@@ -64,6 +71,86 @@ def _format_tanggal_id(target_date: str) -> str:
     """Format YYYY-MM-DD menjadi '30 November 2026' sesuai tampilan portal Monev."""
     dt = datetime.strptime(target_date, "%Y-%m-%d")
     return f"{dt.day} {BULAN_ID[dt.month]} {dt.year}"
+
+
+def _draft_path(target_date: str | None = None) -> Path:
+    """Return the local draft state path for a WIB date."""
+    return STATE_DIR / f"draft_{target_date or get_today_wib()}.json"
+
+
+def _load_draft(target_date: str) -> dict | None:
+    path = _draft_path(target_date)
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            draft = json.load(handle)
+        if all(draft.get(field) for field in ("uraian_aktivitas", "pembelajaran", "kendala")):
+            return draft
+    except (OSError, json.JSONDecodeError):
+        logger.info("No usable saved draft at %s.", path)
+    return None
+
+
+def _save_draft(target_date: str, context: dict, telegram_notes: list[str]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        **{field: context[field] for field in ("uraian_aktivitas", "pembelajaran", "kendala")},
+        "source": context.get("source", "unknown"),
+        "date": target_date,
+        "telegram_notes": telegram_notes,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    with _draft_path(target_date).open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+
+
+def _history_entries(page, limit: int = 5) -> list[str]:
+    """Extract the latest logbook entries from the authenticated riwayat page."""
+    page.goto(RIWAYAT_URL, wait_until="domcontentloaded")
+    page.wait_for_timeout(2000)
+    entries: list[str] = []
+    for row in page.locator("table tr").all_inner_texts():
+        cleaned = " ".join(row.split())
+        if cleaned and len(cleaned) > 30:
+            entries.append(cleaned)
+    if not entries:
+        body = page.inner_text("body")
+        entries = [" ".join(line.split()) for line in body.splitlines() if len(line.strip()) > 60]
+    # Keep the context bounded and avoid returning navigation boilerplate.
+    return entries[-limit:]
+
+
+def _fill_logbook_form(page, selectors: dict, context: dict) -> None:
+    att_sel = selectors["attendance"]
+    textareas = page.locator("textarea")
+    fields = (
+        (att_sel.get("uraian_aktivitas_textarea") or att_sel.get("uraian_aktivitas"), "uraian_aktivitas"),
+        (att_sel.get("pembelajaran_textarea") or att_sel.get("pembelajaran"), "pembelajaran"),
+        (att_sel.get("kendala_textarea") or att_sel.get("kendala"), "kendala"),
+    )
+    for index, (selector, field) in enumerate(fields):
+        if selector and page.locator(selector).count() > 0:
+            page.fill(selector, context[field])
+        else:
+            textareas.nth(index).fill(context[field])
+    page.check(att_sel["agreement_checkbox"])
+
+
+def _context_for_today(page=None, selectors: dict | None = None, target_date: str | None = None) -> dict:
+    """Load a matching draft unless new Telegram notes require regeneration."""
+    target_date = target_date or get_today_wib()
+    notes = get_today_notes(target_date)
+    draft = _load_draft(target_date)
+    if draft and draft.get("telegram_notes", []) == notes:
+        logger.info("Using saved preview draft for %s; Telegram notes unchanged.", target_date)
+        return {field: draft[field] for field in ("uraian_aktivitas", "pembelajaran", "kendala", "source")}
+
+    history = _history_entries(page) if page is not None else []
+    if page is not None:
+        page.goto(get_riwayat_edit_url(target_date), wait_until="domcontentloaded")
+        page.wait_for_timeout(1500)
+    context = gather_context(previous_entries=history)
+    _save_draft(target_date, context, notes)
+    return context
 
 
 def get_geolocation_context_options() -> dict:
@@ -414,6 +501,62 @@ def run_remind(dry_run: bool = False):
             browser.close()
 
 
+def _send_context_details(context: dict, heading: str) -> str:
+    return (
+        f"{heading}\n\n"
+        f"📋 *Uraian Aktivitas:*\n{context['uraian_aktivitas']}\n\n"
+        f"📚 *Pembelajaran:*\n{context['pembelajaran']}\n\n"
+        f"🛠️ *Kendala:*\n{context['kendala']}\n\n"
+        f"📌 *Sumber:* `{context.get('source', '-')}`"
+    )
+
+
+def run_preview(dry_run: bool = False):
+    """Generate and display a draft without clicking the portal save button."""
+    target_date = get_today_wib()
+    edit_url = get_riwayat_edit_url(target_date)
+    selectors = load_selectors()
+    if dry_run:
+        logger.info("[DRY-RUN] Mode: preview; would login, check attendance, fill form, and screenshot without saving.")
+        context = _context_for_today()
+        print("[DRY-RUN] Preview payload:")
+        print(json.dumps(context, indent=2, ensure_ascii=False))
+        return
+
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        browser_context = browser.new_context(**get_geolocation_context_options())
+        page = browser_context.new_page()
+        try:
+            login_to_portal(page, selectors)
+            page.goto(edit_url, wait_until="domcontentloaded")
+            page.wait_for_timeout(2000)
+            if check_already_filled(page, selectors):
+                logger.info("Attendance already filled for today; preview stopped.")
+                print("✅ Absensi hari ini sudah terisi.")
+                return
+
+            context = _context_for_today(page, selectors, target_date)
+            _fill_logbook_form(page, selectors, context)
+            preview_path = "preview.png"
+            page.screenshot(path=preview_path, full_page=True)
+            details = _send_context_details(context, "📝 *Pratinjau Logbook Monev*")
+            keyboard = build_preview_keyboard(os.environ.get("MONEV_URL") or edit_url)
+            send_photo(preview_path, caption="📝 *Pratinjau form sudah diisi; belum disimpan.*")
+            send_message(details + "\n\nPilih *Konfirmasi Simpan & Kirim* atau balas dengan revisi.", reply_markup=keyboard)
+            logger.info("Preview generated and sent; save button was not clicked.")
+            print("📝 Preview berhasil dibuat dan dikirim ke Telegram.")
+        except Exception as exc:
+            logger.error("Error during preview mode: %s", exc)
+            _handle_error(page, exc)
+            sys.exit(1)
+        finally:
+            browser_context.close()
+            browser.close()
+
+
 def run_autofill(dry_run: bool = False):
     """Execute the 'autofill' mode: gather context, fill attendance form.
 
@@ -429,7 +572,7 @@ def run_autofill(dry_run: bool = False):
         logger.info("[DRY-RUN] Geolocation options: %s", get_geolocation_context_options())
         logger.info("[DRY-RUN] Gathering context...")
 
-        context = gather_context()
+        context = _context_for_today()
         logger.info("[DRY-RUN] Context gathered:")
         logger.info("[DRY-RUN]   Source: %s", context["source"])
         logger.info(
@@ -475,8 +618,8 @@ def run_autofill(dry_run: bool = False):
                 print("✅ Absensi hari ini sudah terisi.")
                 return
 
-            # Gather context
-            context = gather_context()
+            # Reuse preview draft when Telegram notes have not changed; otherwise regenerate.
+            context = _context_for_today(page, selectors)
             logger.info(
                 "Context gathered — Source: %s, lengths: uraian=%d, pembelajaran=%d, kendala=%d",
                 context["source"],
@@ -485,29 +628,8 @@ def run_autofill(dry_run: bool = False):
                 len(context["kendala"]),
             )
 
-            # Fill the 3-column logbook form and check agreement checkbox
+            _fill_logbook_form(page, selectors, context)
             att_sel = selectors["attendance"]
-            textareas = page.locator("textarea")
-            uraian_sel = att_sel.get("uraian_aktivitas_textarea") or att_sel.get("uraian_textarea")
-            pembelajaran_sel = att_sel.get("pembelajaran_textarea")
-            kendala_sel = att_sel.get("kendala_textarea")
-
-            if uraian_sel and page.locator(uraian_sel).count() > 0:
-                page.fill(uraian_sel, context["uraian_aktivitas"])
-            else:
-                textareas.nth(0).fill(context["uraian_aktivitas"])
-
-            if pembelajaran_sel and page.locator(pembelajaran_sel).count() > 0:
-                page.fill(pembelajaran_sel, context["pembelajaran"])
-            else:
-                textareas.nth(1).fill(context["pembelajaran"])
-
-            if kendala_sel and page.locator(kendala_sel).count() > 0:
-                page.fill(kendala_sel, context["kendala"])
-            else:
-                textareas.nth(2).fill(context["kendala"])
-
-            page.check(att_sel["agreement_checkbox"])
             page.click(att_sel["save_button"])
             page.wait_for_load_state("domcontentloaded")
             page.wait_for_timeout(3000)
@@ -586,9 +708,9 @@ def main():
     )
     parser.add_argument(
         "--mode",
-        choices=["remind", "autofill", "status"],
+        choices=["remind", "preview", "autofill", "status"],
         required=True,
-        help="Execution mode: 'remind', 'autofill', or 'status'.",
+        help="Execution mode: 'remind', 'preview', 'autofill', or 'status'.",
     )
     parser.add_argument(
         "--dry-run",
@@ -617,6 +739,8 @@ def main():
 
     if args.mode == "remind":
         run_remind(dry_run=args.dry_run)
+    elif args.mode == "preview":
+        run_preview(dry_run=args.dry_run)
     elif args.mode == "autofill":
         run_autofill(dry_run=args.dry_run)
     elif args.mode == "status":

@@ -22,7 +22,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_PATH = PROJECT_ROOT / "config" / "templates.json"
 
 # Gemini model & logbook schema constraints
-GEMINI_MODEL = "gemini-2.5-flash"
+# Keep this overrideable because Google may retire model aliases.  The default
+# is the active model reported by the API during the 2026 scheduler run.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 MIN_FIELD_LENGTH = 120
 REQUIRED_FIELDS = ("uraian_aktivitas", "pembelajaran", "kendala")
 
@@ -96,12 +98,12 @@ def gather_github_activity() -> str:
     Returns:
         Concatenated text describing today's GitHub activity, or empty string.
     """
-    username = os.environ.get("GITHUB_USERNAME", "")
+    username = os.environ.get("GH_USERNAME") or os.environ.get("GITHUB_USERNAME", "")
     if not username:
         logger.info("GITHUB_USERNAME not set, skipping GitHub context.")
         return ""
 
-    token = os.environ.get("GITHUB_TOKEN", "")
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
     headers = {"Accept": "application/vnd.github.v3+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -189,6 +191,7 @@ def format_with_gemini(raw_context: str) -> dict | None:
         from google import genai
 
         client = genai.Client(api_key=api_key)
+        logger.info("Calling Gemini model %s for dynamic logbook generation.", GEMINI_MODEL)
 
         system_instruction = (
             "Kamu adalah asisten yang membantu menulis logbook magang formal dalam Bahasa Indonesia. "
@@ -244,7 +247,7 @@ def format_with_gemini(raw_context: str) -> dict | None:
         return formatted
 
     except Exception as exc:
-        logger.warning("Gemini API call failed: %s", exc)
+        logger.exception("Gemini API call failed; falling back. model=%s", GEMINI_MODEL)
         return None
 
 
@@ -301,13 +304,14 @@ def get_fallback_template() -> dict:
 # Main context gathering pipeline
 # ---------------------------------------------------------------------------
 
-def gather_context() -> dict:
+def gather_context(previous_entries: list[str] | str | None = None) -> dict:
     """Execute the full context-gathering pipeline.
 
     Priority chain:
     1. Telegram notes from today
     2. GitHub activity from today
-    3. Fallback template
+    3. Previous Monev logbook entries, used as continuity/style context
+    4. Fallback template
 
     If raw context is found (priority 1 or 2), it is formatted via Gemini API.
     If Gemini fails, falls back to priority 3.
@@ -315,6 +319,14 @@ def gather_context() -> dict:
     Returns:
         Dict with keys: 'uraian_aktivitas', 'pembelajaran', 'kendala', 'source'.
     """
+    history_context = ""
+    if previous_entries:
+        entries = [previous_entries] if isinstance(previous_entries, str) else previous_entries
+        history_context = "\n".join(
+            f"- Entri logbook sebelumnya: {entry.strip()}"
+            for entry in entries if entry and entry.strip()
+        )
+
     # Priority 1: Telegram notes
     raw_context = gather_telegram_notes()
     source = "Telegram Note"
@@ -323,6 +335,18 @@ def gather_context() -> dict:
     if not raw_context:
         raw_context = gather_github_activity()
         source = "GitHub Activity"
+
+    # History is reference context, not a replacement for today's activity.
+    if raw_context and history_context:
+        raw_context = f"Aktivitas hari ini:\n{raw_context}\n\nKonteks kesinambungan:\n{history_context}"
+
+    if not raw_context and history_context:
+        raw_context = (
+            "Tidak ada catatan Telegram atau commit GitHub hari ini. Gunakan riwayat berikut "
+            "sebagai konteks proyek, tugas magang, dan gaya penulisan untuk menyusun laporan "
+            "hari ini secara berkesinambungan:\n" + history_context
+        )
+        source = "Monev History"
 
     # If we have raw context, try Gemini formatting
     if raw_context:
