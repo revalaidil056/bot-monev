@@ -5,15 +5,19 @@ import json
 import logging
 import os
 import random
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+from dotenv import load_dotenv
 
 from src.telegram_client import get_today_notes
 
 logger = logging.getLogger(__name__)
+
+load_dotenv()
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -21,11 +25,14 @@ WIB = ZoneInfo("Asia/Jakarta")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_PATH = PROJECT_ROOT / "config" / "templates.json"
 
-# Gemini model & logbook schema constraints
-# Keep this overrideable because Google may retire model aliases.  The default
-# is the active model reported by the API during the 2026 scheduler run.
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+# Gemini model fallback chain & logbook schema constraints
 CUSTOM_NOTE = os.environ.get("CUSTOM_NOTE", "").strip()
+GEMINI_MODELS = (
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+)
 MIN_FIELD_LENGTH = 120
 REQUIRED_FIELDS = ("uraian_aktivitas", "pembelajaran", "kendala")
 
@@ -192,8 +199,6 @@ def format_with_gemini(raw_context: str) -> dict | None:
         from google import genai
 
         client = genai.Client(api_key=api_key)
-        logger.info("Calling Gemini model %s for dynamic logbook generation.", GEMINI_MODEL)
-
         system_instruction = (
             "Kamu adalah asisten yang membantu menulis logbook magang formal dalam Bahasa Indonesia. "
             "Berdasarkan catatan mentah aktivitas harian berikut, buatlah tiga field JSON:\n"
@@ -210,45 +215,67 @@ def format_with_gemini(raw_context: str) -> dict | None:
             "Jawab HANYA dalam format JSON dengan key 'uraian_aktivitas', 'pembelajaran', dan 'kendala'."
         )
 
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=raw_context,
-            config=genai.types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema={
-                    "type": "object",
-                    "properties": {
-                        "uraian_aktivitas": {"type": "string"},
-                        "pembelajaran": {"type": "string"},
-                        "kendala": {"type": "string"},
-                    },
-                    "required": ["uraian_aktivitas", "pembelajaran", "kendala"],
-                },
-            ),
-        )
-
-        result = json.loads(response.text)
-        if not all(
-            field in result and isinstance(result[field], str)
-            for field in REQUIRED_FIELDS
-        ):
-            logger.warning("Gemini response missing required fields: %s", result)
-            return None
-
-        if not result["uraian_aktivitas"].strip() or not result["pembelajaran"].strip():
-            logger.warning("Gemini returned empty primary logbook fields: %s", result)
-            return None
-
-        formatted = {
-            field: _ensure_min_length(result[field], field)
-            for field in REQUIRED_FIELDS
+        response_schema = {
+            "type": "object",
+            "properties": {
+                "uraian_aktivitas": {"type": "string"},
+                "pembelajaran": {"type": "string"},
+                "kendala": {"type": "string"},
+            },
+            "required": ["uraian_aktivitas", "pembelajaran", "kendala"],
         }
-        logger.info("Gemini API formatting successful.")
-        return formatted
 
+        for index, model in enumerate(GEMINI_MODELS):
+            try:
+                logger.info(
+                    "Calling Gemini model %s (%d/%d) for dynamic logbook generation.",
+                    model,
+                    index + 1,
+                    len(GEMINI_MODELS),
+                )
+                response = client.models.generate_content(
+                    model=model,
+                    contents=raw_context,
+                    config=genai.types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        response_mime_type="application/json",
+                        response_schema=response_schema,
+                    ),
+                )
+                result = json.loads(response.text)
+                if not all(
+                    field in result and isinstance(result[field], str)
+                    for field in REQUIRED_FIELDS
+                ):
+                    raise ValueError(f"Gemini response missing required fields: {result}")
+                if not all(result[field].strip() for field in REQUIRED_FIELDS):
+                    raise ValueError("Gemini returned an empty logbook field")
+
+                formatted = {
+                    field: _ensure_min_length(result[field], field)
+                    for field in REQUIRED_FIELDS
+                }
+                logger.info("Gemini API formatting successful with model %s.", model)
+                return formatted
+            except Exception as exc:
+                error_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+                error_text = str(exc)
+                is_retryable = error_code in (429, 503) or "429" in error_text or "503" in error_text
+                logger.warning(
+                    "Gemini model %s failed (code=%s, retryable=%s): %s",
+                    model,
+                    error_code,
+                    is_retryable,
+                    exc,
+                )
+                if is_retryable and index < len(GEMINI_MODELS) - 1:
+                    logger.info("Waiting 2 seconds before trying the next Gemini model.")
+                    time.sleep(2)
+
+        logger.error("All Gemini models failed; using the configured local fallback.")
+        return None
     except Exception as exc:
-        logger.exception("Gemini API call failed; falling back. model=%s", GEMINI_MODEL)
+        logger.exception("Gemini client initialization failed; falling back: %s", exc)
         return None
 
 
@@ -265,6 +292,33 @@ def get_fallback_template() -> dict:
         Dict with 'uraian_aktivitas', 'pembelajaran', and 'kendala' keys
         (each >= 120 chars).
     """
+    if CUSTOM_NOTE:
+        note = CUSTOM_NOTE.rstrip(" .!?;:")
+        smart_note = {
+            "uraian_aktivitas": (
+                f"Melaksanakan kegiatan utama berupa {note}. "
+                "Aktivitas dilakukan secara terstruktur melalui penyiapan langkah kerja, pelaksanaan teknis, "
+                "pemeriksaan hasil, dan penyusunan dokumentasi agar setiap temuan serta keputusan dapat "
+                "ditelusuri dan menjadi dasar tindak lanjut pekerjaan berikutnya."
+            ),
+            "pembelajaran": (
+                f"Dari kegiatan {note}, memperoleh pemahaman yang lebih baik mengenai penerapan proses kerja "
+                "teknis secara sistematis, pentingnya memvalidasi hasil berdasarkan bukti, serta cara "
+                "mendokumentasikan analisis dan rekomendasi dengan bahasa profesional agar mudah dipahami "
+                "oleh mentor maupun anggota tim terkait."
+            ),
+            "kendala": (
+                f"Dalam pelaksanaan {note}, perhatian utama diarahkan pada kemungkinan perbedaan hasil "
+                "pengujian, kelengkapan data, dan ketepatan interpretasi temuan. Penyesuaian dilakukan dengan "
+                "memeriksa ulang konfigurasi, mencatat bukti pendukung, serta mengomunikasikan hasil secara "
+                "bertahap sehingga kendala teknis dapat dikendalikan dengan baik."
+            ),
+        }
+        return {
+            field: _ensure_min_length(smart_note[field], field)
+            for field in REQUIRED_FIELDS
+        }
+
     chosen = None
     if TEMPLATES_PATH.exists():
         with open(TEMPLATES_PATH, "r", encoding="utf-8") as f:
@@ -377,7 +431,7 @@ def gather_context(previous_entries: list[str] | str | None = None) -> dict:
         "pembelajaran": template["pembelajaran"],
         "kendala": template["kendala"],
         "source": (
-            f'Fallback Template (Telegram Note: "{CUSTOM_NOTE}")'
+            f'Smart Note Expansion (Telegram Note: "{CUSTOM_NOTE}")'
             if CUSTOM_NOTE else "Fallback Template"
         ),
     }
