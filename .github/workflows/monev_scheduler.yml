@@ -62,6 +62,7 @@ jobs:
             echo "mode=preview" >> $GITHUB_OUTPUT
           else
             echo "mode=autofill" >> $GITHUB_OUTPUT
+          fi
 
       - name: Determine WIB date for draft cache
         id: wib-date
@@ -69,12 +70,19 @@ jobs:
 
       - name: Restore daily preview draft
         id: draft-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .monev_state
-          key: monev-draft-${{ steps.wib-date.outputs.date }}
+          key: monev-draft-${{ steps.wib-date.outputs.date }}-${{ github.run_id }}
           restore-keys: |
-            monev-draft-${{ steps.wib-date.outputs.date }}
+            monev-draft-${{ steps.wib-date.outputs.date }}-
 
       - name: Run Monev Bot
         run: python src/monev_bot.py --mode ${{ steps.mode.outputs.mode }}
+
+      - name: Save daily preview draft
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .monev_state
+          key: monev-draft-${{ steps.wib-date.outputs.date }}-${{ github.run_id }}
