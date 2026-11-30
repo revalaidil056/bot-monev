@@ -119,13 +119,25 @@ def check_already_filled(page, selectors: dict) -> bool:
         if "Tambah laporan" in body_text:
             return False
 
-        att_sel = selectors["attendance"]
-        textarea_loc = page.locator(att_sel["uraian_aktivitas_textarea"])
-        if textarea_loc.count() > 0:
-            return len(textarea_loc.first.input_value().strip()) > 0
+        # Jika ada textarea dan masih kosong -> belum terisi
+        textareas = page.locator("textarea")
+        if textareas.count() > 0:
+            return len(textareas.first.input_value().strip()) > 0
 
-        indicator = att_sel["already_filled_indicator"]
-        return page.locator(indicator).count() > 0
+        # Jika tidak ada form Tambah laporan dan sudah muncul rincian Uraian Aktivitas -> sudah terisi
+        if "Uraian Aktivitas" in body_text and (
+            "Hadir disetujui" in body_text
+            or "Izin disetujui" in body_text
+            or "Menunggu Tindakan Mentor" in body_text
+            or "Perlu Tindakan Anda" in body_text
+            or "Kehadiran Ditolak" in body_text
+        ):
+            return True
+
+        indicator = selectors.get("attendance", {}).get("already_filled_indicator", "")
+        if indicator:
+            return page.locator(indicator).count() > 0
+        return False
     except Exception:
         return False
 
@@ -205,14 +217,16 @@ def login_to_portal(page, selectors: dict):
 
 
 def _detect_approval_label(text: str) -> str:
-    """Parse approval status keywords from portal row or page text."""
+    """Parse exact approval status labels from the Monev portal."""
     lowered = text.lower()
-    if any(k in lowered for k in ["disetujui", "approved", "acc", "diverifikasi", "verified"]):
+    if any(k in lowered for k in ["hadir disetujui", "izin disetujui", "disetujui", "approved"]):
         return "✅ Sudah disetujui"
-    if any(k in lowered for k in ["ditolak", "rejected"]):
+    if any(k in lowered for k in ["kehadiran ditolak", "ditolak", "rejected"]):
         return "❌ Ditolak"
-    if any(k in lowered for k in ["revisi", "revision"]):
+    if any(k in lowered for k in ["perlu tindakan anda", "revisi", "revision"]):
         return "🔄 Perlu revisi"
+    if "menunggu tindakan mentor" in lowered:
+        return "⏳ Menunggu tindakan mentor"
     return "⏳ Belum disetujui"
 
 
@@ -223,46 +237,24 @@ def _check_date_attendance_and_approval(page, selectors: dict, target_date: str)
     page.wait_for_timeout(2500)
 
     body_text = page.inner_text("body")
-    att_sel = selectors["attendance"]
 
-    # 1. Jika muncul judul "Tambah laporan" atau textarea uraian masih kosong -> BELUM ABSEN
-    is_new_form = "Tambah laporan" in body_text
-    textarea_loc = page.locator(att_sel["uraian_aktivitas_textarea"])
-    if textarea_loc.count() > 0:
-        isi_uraian = textarea_loc.first.input_value().strip()
-        if is_new_form or len(isi_uraian) == 0:
-            return {
-                "filled": False,
-                "approval": "-",
-            }
+    # 1. Cek apakah form masih kosong ("Tambah laporan" atau textarea kosong)
+    if "Tambah laporan" in body_text:
+        return {"filled": False, "approval": "-"}
 
-    # 2. Laporan sudah terisi; cek status persetujuannya pada kartu/baris tanggal terkait
+    textareas = page.locator("textarea")
+    if textareas.count() > 0 and len(textareas.first.input_value().strip()) == 0:
+        return {"filled": False, "approval": "-"}
+
+    # 2. Ambil teks mulai dari judul tanggal (misal "27 November 2026") agar tidak tercampur legenda kalender
     tanggal_id = _format_tanggal_id(target_date)
-    dt = datetime.strptime(target_date, "%Y-%m-%d")
-    date_variants = [
-        tanggal_id,
-        target_date,
-        dt.strftime("%d/%m/%Y"),
-        dt.strftime("%d-%m-%Y"),
-    ]
-
-    status_source_text = body_text
-    try:
-        page.goto(RIWAYAT_URL, wait_until="domcontentloaded")
-        page.wait_for_timeout(2500)
-        for variant in date_variants:
-            item = page.locator("tr, [class*='card'], [class*='item'], div", has_text=variant).last
-            if item.count() > 0:
-                candidate = item.inner_text()
-                if len(candidate) < 600:
-                    status_source_text = candidate
-                    break
-    except Exception as exc:
-        logger.warning("Could not inspect riwayat list for %s: %s", target_date, exc)
+    detail_text = body_text
+    if tanggal_id in body_text:
+        detail_text = body_text.split(tanggal_id, 1)[1]
 
     return {
         "filled": True,
-        "approval": _detect_approval_label(status_source_text),
+        "approval": _detect_approval_label(detail_text),
     }
 
 
@@ -495,9 +487,26 @@ def run_autofill(dry_run: bool = False):
 
             # Fill the 3-column logbook form and check agreement checkbox
             att_sel = selectors["attendance"]
-            page.fill(att_sel["uraian_aktivitas_textarea"], context["uraian_aktivitas"])
-            page.fill(att_sel["pembelajaran_textarea"], context["pembelajaran"])
-            page.fill(att_sel["kendala_textarea"], context["kendala"])
+            textareas = page.locator("textarea")
+            uraian_sel = att_sel.get("uraian_aktivitas_textarea") or att_sel.get("uraian_textarea")
+            pembelajaran_sel = att_sel.get("pembelajaran_textarea")
+            kendala_sel = att_sel.get("kendala_textarea")
+
+            if uraian_sel and page.locator(uraian_sel).count() > 0:
+                page.fill(uraian_sel, context["uraian_aktivitas"])
+            else:
+                textareas.nth(0).fill(context["uraian_aktivitas"])
+
+            if pembelajaran_sel and page.locator(pembelajaran_sel).count() > 0:
+                page.fill(pembelajaran_sel, context["pembelajaran"])
+            else:
+                textareas.nth(1).fill(context["pembelajaran"])
+
+            if kendala_sel and page.locator(kendala_sel).count() > 0:
+                page.fill(kendala_sel, context["kendala"])
+            else:
+                textareas.nth(2).fill(context["kendala"])
+
             page.check(att_sel["agreement_checkbox"])
             page.click(att_sel["save_button"])
             page.wait_for_load_state("domcontentloaded")
