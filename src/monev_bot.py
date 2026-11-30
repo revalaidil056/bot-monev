@@ -34,6 +34,11 @@ RIWAYAT_EDIT_URL_TEMPLATE = (
     "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat?date={date}&view=edit"
 )
 
+BULAN_ID = [
+    "", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+]
+
 
 def load_selectors() -> dict:
     """Load DOM selectors from config/selectors.json."""
@@ -53,6 +58,12 @@ def get_previous_workday(today_str: str) -> str:
     while dt.weekday() >= 5:  # 5 = Saturday, 6 = Sunday
         dt -= timedelta(days=1)
     return dt.strftime("%Y-%m-%d")
+
+
+def _format_tanggal_id(target_date: str) -> str:
+    """Format YYYY-MM-DD menjadi '30 November 2026' sesuai tampilan portal Monev."""
+    dt = datetime.strptime(target_date, "%Y-%m-%d")
+    return f"{dt.day} {BULAN_ID[dt.month]} {dt.year}"
 
 
 def get_geolocation_context_options() -> dict:
@@ -103,10 +114,18 @@ def check_already_filled(page, selectors: dict) -> bool:
     Returns:
         True if already filled, False otherwise.
     """
-    indicator = selectors["attendance"]["already_filled_indicator"]
     try:
-        element = page.locator(indicator)
-        return element.count() > 0
+        body_text = page.inner_text("body")
+        if "Tambah laporan" in body_text:
+            return False
+
+        att_sel = selectors["attendance"]
+        textarea_loc = page.locator(att_sel["uraian_aktivitas_textarea"])
+        if textarea_loc.count() > 0:
+            return len(textarea_loc.first.input_value().strip()) > 0
+
+        indicator = att_sel["already_filled_indicator"]
+        return page.locator(indicator).count() > 0
     except Exception:
         return False
 
@@ -199,46 +218,51 @@ def _detect_approval_label(text: str) -> str:
 
 def _check_date_attendance_and_approval(page, selectors: dict, target_date: str) -> dict:
     """Check whether target_date (YYYY-MM-DD) is filled and its approval status."""
-    dt = datetime.strptime(target_date, "%Y-%m-%d")
-    date_variants = [
-        target_date,               # 2026-11-27
-        dt.strftime("%d/%m/%Y"),   # 27/11/2026
-        dt.strftime("%d-%m-%Y"),   # 27-11-2026
-    ]
-
-    row_text = ""
-    try:
-        page.goto(RIWAYAT_URL, wait_until="domcontentloaded")
-        page.wait_for_timeout(2000)
-        for variant in date_variants:
-            row = page.locator("tr", has_text=variant).first
-            if row.count() > 0:
-                row_text = row.inner_text()
-                break
-    except Exception as exc:
-        logger.warning("Could not inspect riwayat table for %s: %s", target_date, exc)
-
-    # Check detail/edit page using existing already_filled_indicator selector
     edit_url = get_riwayat_edit_url(target_date)
     page.goto(edit_url, wait_until="domcontentloaded")
-    page.wait_for_timeout(2000)
-    is_filled = check_already_filled(page, selectors)
+    page.wait_for_timeout(2500)
 
-    combined_text = f"{row_text}\n{page.inner_text('body')}"
-    if not is_filled and any(
-        k in row_text.lower() for k in ["disetujui", "menunggu", "revisi", "ditolak", "approved"]
-    ):
-        is_filled = True
+    body_text = page.inner_text("body")
+    att_sel = selectors["attendance"]
 
-    if not is_filled:
-        return {
-            "filled": False,
-            "approval": "-",
-        }
+    # 1. Jika muncul judul "Tambah laporan" atau textarea uraian masih kosong -> BELUM ABSEN
+    is_new_form = "Tambah laporan" in body_text
+    textarea_loc = page.locator(att_sel["uraian_aktivitas_textarea"])
+    if textarea_loc.count() > 0:
+        isi_uraian = textarea_loc.first.input_value().strip()
+        if is_new_form or len(isi_uraian) == 0:
+            return {
+                "filled": False,
+                "approval": "-",
+            }
+
+    # 2. Laporan sudah terisi; cek status persetujuannya pada kartu/baris tanggal terkait
+    tanggal_id = _format_tanggal_id(target_date)
+    dt = datetime.strptime(target_date, "%Y-%m-%d")
+    date_variants = [
+        tanggal_id,
+        target_date,
+        dt.strftime("%d/%m/%Y"),
+        dt.strftime("%d-%m-%Y"),
+    ]
+
+    status_source_text = body_text
+    try:
+        page.goto(RIWAYAT_URL, wait_until="domcontentloaded")
+        page.wait_for_timeout(2500)
+        for variant in date_variants:
+            item = page.locator("tr, [class*='card'], [class*='item'], div", has_text=variant).last
+            if item.count() > 0:
+                candidate = item.inner_text()
+                if len(candidate) < 600:
+                    status_source_text = candidate
+                    break
+    except Exception as exc:
+        logger.warning("Could not inspect riwayat list for %s: %s", target_date, exc)
 
     return {
         "filled": True,
-        "approval": _detect_approval_label(combined_text),
+        "approval": _detect_approval_label(status_source_text),
     }
 
 
@@ -367,11 +391,6 @@ def run_remind(dry_run: bool = False):
         try:
             login_to_portal(page, selectors)
 
-            if check_already_filled(page, selectors):
-                logger.info("Attendance already filled for today. Exiting.")
-                print("✅ Absensi hari ini sudah terisi.")
-                return
-
             page.goto(edit_url, wait_until="domcontentloaded")
             page.wait_for_timeout(2000)
 
@@ -453,11 +472,6 @@ def run_autofill(dry_run: bool = False):
 
         try:
             login_to_portal(page, selectors)
-
-            if check_already_filled(page, selectors):
-                logger.info("Attendance already filled for today. Exiting.")
-                print("✅ Absensi hari ini sudah terisi.")
-                return
 
             # Open today's riwayat edit URL directly
             logger.info("Navigating directly to %s", edit_url)
