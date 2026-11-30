@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SELECTORS_PATH = PROJECT_ROOT / "config" / "selectors.json"
+DASHBOARD_URL = "https://monev.maganghub.kemnaker.go.id/dashboard"
 RIWAYAT_URL = "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat"
 RIWAYAT_EDIT_URL_TEMPLATE = (
     "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat?date={date}&view=edit"
@@ -110,6 +111,21 @@ def check_already_filled(page, selectors: dict) -> bool:
         return False
 
 
+def _is_logged_in(page) -> bool:
+    """Return True if the current page is on the authenticated Monev dashboard."""
+    url = page.url
+    if (
+        "monev.maganghub.kemnaker.go.id/dashboard" in url
+        and "/login" not in url
+        and "account.kemnaker.go.id" not in url
+    ):
+        return True
+    try:
+        return page.locator("text=Halo,").count() > 0 or page.locator("text=Riwayat").count() > 0
+    except Exception:
+        return False
+
+
 def login_to_portal(page, selectors: dict):
     """Ensure an authenticated session on the Monev portal (via saved cookies or SSO login).
 
@@ -120,9 +136,14 @@ def login_to_portal(page, selectors: dict):
     has_session = bool(os.environ.get("MONEV_SESSION_B64", "").strip())
 
     if has_session:
-        page.goto(RIWAYAT_URL, wait_until="domcontentloaded")
-        page.wait_for_timeout(3000)
-        if "account.kemnaker.go.id" not in page.url and "/login" not in page.url:
+        page.goto(DASHBOARD_URL, wait_until="domcontentloaded")
+        try:
+            page.wait_for_url("**/monev.maganghub.kemnaker.go.id/dashboard**", timeout=15000)
+        except Exception:
+            pass
+        page.wait_for_timeout(2000)
+
+        if _is_logged_in(page):
             logger.info("Authenticated via saved session cookies (%s).", page.url)
             return
         logger.warning("Saved session expired or redirected to login (%s).", page.url)
@@ -133,6 +154,10 @@ def login_to_portal(page, selectors: dict):
 
     page.goto(monev_url, wait_until="domcontentloaded")
     page.wait_for_timeout(3000)
+
+    if _is_logged_in(page):
+        logger.info("Redirected directly to authenticated dashboard (%s).", page.url)
+        return
 
     page_html = page.content()
     if "Verify you are human" in page_html or "Performing security verification" in page_html:
@@ -146,6 +171,14 @@ def login_to_portal(page, selectors: dict):
     page.fill(login_sel["username_input"], username)
     page.fill(login_sel["password_input"], password)
     page.click(login_sel["submit_button"])
+    page.wait_for_timeout(3000)
+
+    if "Terjadi kesalahan pada server" in page.content():
+        raise RuntimeError(
+            "Login SSO SIAPkerja ditolak server ('Terjadi kesalahan pada server'). "
+            "Perbarui secret MONEV_SESSION_B64 dari lokal."
+        )
+
     page.wait_for_url("**/monev.maganghub.kemnaker.go.id/**", timeout=30000)
 
 
