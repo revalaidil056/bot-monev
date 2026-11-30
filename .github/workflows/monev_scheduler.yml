@@ -18,6 +18,11 @@ on:
           - preview
           - autofill
           - status
+      note:
+        description: 'Catatan singkat kegiatan hari ini dari Telegram'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   monev-bot:
@@ -31,6 +36,7 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      CUSTOM_NOTE: ${{ github.event.inputs.note || '' }}
       GH_USERNAME: ${{ secrets.GH_USERNAME }}
       GH_TOKEN: ${{ secrets.GH_PAT }}
       GITHUB_USERNAME: ${{ secrets.GH_USERNAME }}

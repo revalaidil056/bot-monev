@@ -25,6 +25,7 @@ TEMPLATES_PATH = PROJECT_ROOT / "config" / "templates.json"
 # Keep this overrideable because Google may retire model aliases.  The default
 # is the active model reported by the API during the 2026 scheduler run.
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+CUSTOM_NOTE = os.environ.get("CUSTOM_NOTE", "").strip()
 MIN_FIELD_LENGTH = 120
 REQUIRED_FIELDS = ("uraian_aktivitas", "pembelajaran", "kendala")
 
@@ -308,13 +309,14 @@ def gather_context(previous_entries: list[str] | str | None = None) -> dict:
     """Execute the full context-gathering pipeline.
 
     Priority chain:
-    1. Telegram notes from today
-    2. GitHub activity from today
-    3. Previous Monev logbook entries, used as continuity/style context
-    4. Fallback template
+    1. Explicit CUSTOM_NOTE from Telegram/workflow input
+    2. Telegram notes from today
+    3. GitHub activity from today
+    4. Previous Monev logbook entries, used as continuity/style context
+    5. Fallback template
 
-    If raw context is found (priority 1 or 2), it is formatted via Gemini API.
-    If Gemini fails, falls back to priority 3.
+    If raw context is found from any dynamic source, it is formatted via Gemini API.
+    If Gemini fails, the configured fallback template is used.
 
     Returns:
         Dict with keys: 'uraian_aktivitas', 'pembelajaran', 'kendala', 'source'.
@@ -327,11 +329,20 @@ def gather_context(previous_entries: list[str] | str | None = None) -> dict:
             for entry in entries if entry and entry.strip()
         )
 
-    # Priority 1: Telegram notes
-    raw_context = gather_telegram_notes()
-    source = "Telegram Note"
+    # Priority 1: explicit short note. This avoids getUpdates and guarantees
+    # a manually supplied note wins over stale Telegram/GitHub activity.
+    if CUSTOM_NOTE:
+        raw_context = (
+            "Catatan singkat kegiatan hari ini dari Telegram:\n"
+            f"{CUSTOM_NOTE}"
+        )
+        source = f'Telegram Note: "{CUSTOM_NOTE}"'
+    else:
+        # Priority 2: Telegram notes
+        raw_context = gather_telegram_notes()
+        source = "Telegram Note"
 
-    # Priority 2: GitHub activity
+    # Priority 3: GitHub activity
     if not raw_context:
         raw_context = gather_github_activity()
         source = "GitHub Activity"
@@ -359,11 +370,14 @@ def gather_context(previous_entries: list[str] | str | None = None) -> dict:
                 "source": source,
             }
 
-    # Priority 3: Fallback template
+    # Priority 5: Fallback template
     template = get_fallback_template()
     return {
         "uraian_aktivitas": template["uraian_aktivitas"],
         "pembelajaran": template["pembelajaran"],
         "kendala": template["kendala"],
-        "source": "Fallback Template",
+        "source": (
+            f'Fallback Template (Telegram Note: "{CUSTOM_NOTE}")'
+            if CUSTOM_NOTE else "Fallback Template"
+        ),
     }

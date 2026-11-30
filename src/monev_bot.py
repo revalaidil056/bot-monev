@@ -8,6 +8,7 @@ import os
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 # Ensure the project root is on sys.path so `src` is importable when running
 # this file directly (e.g. `python src/monev_bot.py`).
@@ -34,10 +35,13 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SELECTORS_PATH = PROJECT_ROOT / "config" / "selectors.json"
-DASHBOARD_URL = "https://monev.maganghub.kemnaker.go.id/dashboard"
-RIWAYAT_URL = "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat"
+BASE_URL = os.environ.get(
+    "MONEV_BASE_URL", "https://monev.maganghub.kemnaker.go.id"
+).rstrip("/")
+DASHBOARD_URL = f"{BASE_URL}/dashboard"
+RIWAYAT_URL = f"{BASE_URL}/dashboard/riwayat"
 RIWAYAT_EDIT_URL_TEMPLATE = (
-    "https://monev.maganghub.kemnaker.go.id/dashboard/riwayat?date={date}&view=edit"
+    f"{BASE_URL}/dashboard/riwayat?date={{date}}&view=edit"
 )
 STATE_DIR = PROJECT_ROOT / ".monev_state"
 
@@ -95,6 +99,7 @@ def _save_draft(target_date: str, context: dict, telegram_notes: list[str]) -> N
     payload = {
         **{field: context[field] for field in ("uraian_aktivitas", "pembelajaran", "kendala")},
         "source": context.get("source", "unknown"),
+        "custom_note": os.environ.get("CUSTOM_NOTE", "").strip(),
         "date": target_date,
         "telegram_notes": telegram_notes,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -138,9 +143,14 @@ def _fill_logbook_form(page, selectors: dict, context: dict) -> None:
 def _context_for_today(page=None, selectors: dict | None = None, target_date: str | None = None) -> dict:
     """Load a matching draft unless new Telegram notes require regeneration."""
     target_date = target_date or get_today_wib()
-    notes = get_today_notes(target_date)
+    custom_note = os.environ.get("CUSTOM_NOTE", "").strip()
+    # CUSTOM_NOTE is the explicit highest-priority source; avoid getUpdates
+    # entirely when it is present.
+    notes = [] if custom_note else get_today_notes(target_date)
     draft = _load_draft(target_date)
-    if draft and draft.get("telegram_notes", []) == notes:
+    if draft and not custom_note and (
+        draft.get("custom_note") or draft.get("telegram_notes", []) == notes
+    ):
         logger.info("Using saved preview draft for %s; Telegram notes unchanged.", target_date)
         return {field: draft[field] for field in ("uraian_aktivitas", "pembelajaran", "kendala", "source")}
 
@@ -232,11 +242,17 @@ def check_already_filled(page, selectors: dict) -> bool:
 def _is_logged_in(page) -> bool:
     """Return True if the current page is on the authenticated Monev portal."""
     url = page.url
-    if (
-        "monev.maganghub.kemnaker.go.id" in url
-        and "/login" not in url
-        and "account.kemnaker.go.id" not in url
-    ):
+    parsed_url = urlparse(url)
+    production_host = "monev.maganghub.kemnaker.go.id"
+    allowed_host = parsed_url.hostname == production_host
+    if os.environ.get("MONEV_BASE_URL", "").strip():
+        configured = urlparse(BASE_URL)
+        allowed_host = (
+            parsed_url.scheme == configured.scheme
+            and parsed_url.netloc == configured.netloc
+        )
+
+    if allowed_host and "/login" not in url and "account.kemnaker.go.id" not in url:
         try:
             if page.locator("text=Halo,").count() > 0 or page.locator("text=Riwayat").count() > 0:
                 return True
@@ -266,7 +282,13 @@ def login_to_portal(page, selectors: dict):
             return
         logger.warning("Saved session expired or redirected to login (%s).", page.url)
 
-    monev_url = os.environ.get("MONEV_URL", "")
+    # An explicit local base URL is authoritative for local mock testing.
+    # With MONEV_BASE_URL unset, preserve the existing production login target.
+    monev_url = (
+        DASHBOARD_URL
+        if os.environ.get("MONEV_BASE_URL", "").strip()
+        else os.environ.get("MONEV_URL", "")
+    )
     username = os.environ.get("MONEV_USERNAME", "")
     password = os.environ.get("MONEV_PASSWORD", "")
 
@@ -535,6 +557,10 @@ def run_preview(dry_run: bool = False):
             page.wait_for_timeout(2000)
             if check_already_filled(page, selectors):
                 logger.info("Attendance already filled for today; preview stopped.")
+                send_message(
+                    f"✅ Absensi hari ini ({target_date}) sudah tersimpan di portal Monev. "
+                    "Pratinjau baru tidak dibuat."
+                )
                 print("✅ Absensi hari ini sudah terisi.")
                 return
 
